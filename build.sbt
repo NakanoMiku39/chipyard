@@ -178,6 +178,7 @@ lazy val chipyard = {
   val baseProjects: Seq[ProjectReference] =
     Seq(
       testchipip, rocketchip, boom, rocketchip_blocks, rocketchip_inclusive_cache,
+      xiangshan,
       icenet, tracegen,
       constellation, barf, shuttle, rerocc,
     ).map(sbt.Project.projectToRef) ++
@@ -305,6 +306,11 @@ lazy val icenet = withInitCheck((project in file("generators/icenet")), "icenet"
   .settings(commonSettings)
 
 lazy val boom = freshProject("boom", file("generators/boom"))
+  .dependsOn(rocketchip)
+  .settings(libraryDependencies ++= rocketLibDeps.value)
+  .settings(commonSettings)
+
+lazy val xiangshan = freshProject("xiangshan", file("generators/XiangShanBlackBox"))
   .dependsOn(rocketchip)
   .settings(libraryDependencies ++= rocketLibDeps.value)
   .settings(commonSettings)
