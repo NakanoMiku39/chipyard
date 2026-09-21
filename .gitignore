@@ -31,3 +31,4 @@ project/project/
 .vscode/
 tests/build/
 conda-reqs/chipyard-base.yaml.bak
+generators/XiangShanBlackBox/src/main/resources
