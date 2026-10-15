@@ -57,7 +57,7 @@ trait CanHaveXiangShan { this: BaseSubsystem =>
 }
 
 class XiangShan extends BlackBox with HasBlackBoxResource {
-  override def desiredName: String = "ChipyardXSTileTop"
+  override def desiredName: String = "XSBB_ChipyardXSTileTop"
 
   val io = IO(new Bundle {
     val clock = Input(Clock())
@@ -220,7 +220,7 @@ class XiangShanAXI4()(implicit p: Parameters)
     
     val (memoryAXI, _) = memoryNode.out.head
     val (mmioAXI, _) = mmioNode.out.head
-   
+
     xiangshan.io.memory_awready := memoryAXI.aw.ready
     xiangshan.io.memory_wready := memoryAXI.w.ready
     xiangshan.io.memory_bvalid := memoryAXI.b.valid
@@ -309,5 +309,60 @@ class XiangShanAXI4()(implicit p: Parameters)
     // xiangshan.io.io_cpu_crtical_error = Output(Bool())
     
     // xiangshan.io.io_hartIsInReset = Output(Bool())
+    withClockAndReset(clock, reset) {
+      val debugCycle = RegInit(0.U(64.W))
+      debugCycle := debugCycle + 1.U
+
+      when(memoryAXI.ar.fire) {
+        printf(
+          p"[XS-MEM][cycle=${debugCycle}] AR " +
+            p"id=${memoryAXI.ar.bits.id} " +
+            p"addr=0x${Hexadecimal(memoryAXI.ar.bits.addr)} " +
+            p"len=${memoryAXI.ar.bits.len} " +
+            p"size=${memoryAXI.ar.bits.size} " +
+            p"burst=${memoryAXI.ar.bits.burst}\n"
+        )
+      }
+
+      when(memoryAXI.r.fire) {
+        printf(
+          p"[XS-MEM][cycle=${debugCycle}] R " +
+            p"id=${memoryAXI.r.bits.id} " +
+            p"data=0x${Hexadecimal(memoryAXI.r.bits.data)} " +
+            p"resp=${memoryAXI.r.bits.resp} " +
+            p"last=${memoryAXI.r.bits.last}\n"
+        )
+      }
+
+      when(memoryAXI.aw.fire) {
+        printf(
+          p"[XS-MEM][cycle=${debugCycle}] AW " +
+            p"id=${memoryAXI.aw.bits.id} " +
+            p"addr=0x${Hexadecimal(memoryAXI.aw.bits.addr)} " +
+            p"len=${memoryAXI.aw.bits.len} " +
+            p"size=${memoryAXI.aw.bits.size} " +
+            p"burst=${memoryAXI.aw.bits.burst}\n"
+        )
+      }
+
+
+      when(memoryAXI.w.fire) {
+        printf(
+          p"[XS-MEM][cycle=${debugCycle}] W " +
+            p"data=0x${Hexadecimal(memoryAXI.w.bits.data)} " +
+            p"strb=0x${Hexadecimal(memoryAXI.w.bits.strb)} " +
+            p"last=${memoryAXI.w.bits.last}\n"
+        )
+      }
+
+      when(memoryAXI.b.fire) {
+        printf(
+          p"[XS-MEM][cycle=${debugCycle}] B " +
+            p"id=${memoryAXI.b.bits.id} " +
+            p"resp=${memoryAXI.b.bits.resp}\n"
+        )
+      }
+    }
+
   }
 }
