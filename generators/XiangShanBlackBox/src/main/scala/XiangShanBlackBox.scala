@@ -1,19 +1,13 @@
 package xiangshanblackbox
 
-import sys.process._
-
 import chisel3._
 import chisel3.util._
-import chisel3.experimental.{IntParam, BaseModule}
-import freechips.rocketchip.amba.axi4._
 import freechips.rocketchip.prci._
 import freechips.rocketchip.subsystem.{BaseSubsystem, SBUS}
 import org.chipsalliance.cde.config.{Parameters, Field, Config}
 import freechips.rocketchip.diplomacy._
-import freechips.rocketchip.regmapper.{HasRegMap, RegField}
 import freechips.rocketchip.tilelink._
 import freechips.rocketchip.util._
-
 
 import scala.io.Source
 
@@ -27,29 +21,14 @@ trait CanHaveXiangShan { this: BaseSubsystem =>
   private val sbus = locateTLBusWrapper(SBUS)
 
   val xiangshan = Option.when(p(XiangShanKey)) {
-    val domain = LazyModule(new XiangShanAXI4)
+    val domain = LazyModule(new XiangShanTileLink)
     domain.clockNode := sbus.fixedClockNode
 
-    sbus.coupleFrom("xiangshan-memory") { bus =>
-      bus :=
-      TLBuffer() :=
-      TLFIFOFixer(TLFIFOFixer.all) :=
-      TLWidthWidget(32) :=
-      AXI4ToTL() :=
-      AXI4UserYanker(Some(2)) :=
-      AXI4Fragmenter() :=
-      domain.memoryNode
+    sbus.coupleFrom("xiangshan-dcache") { bus =>
+      bus := TLBuffer() := TLWidthWidget(32) := domain.dcacheNode
     }
-
-    sbus.coupleFrom("xiangshan-mmio") { bus =>
-      bus :=
-      TLBuffer() :=
-      TLFIFOFixer(TLFIFOFixer.all) :=
-      TLWidthWidget(8) :=
-      AXI4ToTL() :=
-      AXI4UserYanker(Some(2)) :=
-      AXI4Fragmenter() :=
-      domain.mmioNode
+    sbus.coupleFrom("xiangshan-other") { bus =>
+      bus := TLBuffer() := TLWidthWidget(32) := domain.otherNode
     }
 
     domain
@@ -59,106 +38,86 @@ trait CanHaveXiangShan { this: BaseSubsystem =>
 class XiangShan extends BlackBox with HasBlackBoxResource {
   override def desiredName: String = "XSBB_ChipyardXSTileTop"
 
+  // Port names and widths match top.ChipyardXSTileTop's flattened RTL interface.
   val io = IO(new Bundle {
     val clock = Input(Clock())
     val reset = Input(AsyncReset())
     val io_hartId = Input(UInt(6.W))
-    val io_hartResetReq = Input(Bool())
     val io_reset_vector = Input(UInt(48.W))
-    
-    val memory_awready = Input(Bool())
-    val memory_wready = Input(Bool())
-    val memory_bvalid = Input(Bool())
-    val memory_bid = Input(UInt(6.W))
-    val memory_bresp = Input(UInt(2.W))
-    val memory_arready = Input(Bool())
-    val memory_rvalid = Input(Bool())
-    val memory_rid = Input(UInt(6.W))
-    val memory_rdata = Input(UInt(256.W))
-    val memory_rresp = Input(UInt(2.W))
-    val memory_rlast = Input(Bool())
 
-    val memory_awvalid = Output(Bool())
-    val memory_awid = Output(UInt(6.W))
-    val memory_awaddr = Output(UInt(48.W))
-    val memory_awlen = Output(UInt(8.W))
-    val memory_awsize = Output(UInt(3.W))
-    val memory_awburst = Output(UInt(2.W))
-    val memory_awlock = Output(Bool())
-    val memory_awcache = Output(UInt(4.W))
-    val memory_awprot = Output(UInt(3.W))
-    val memory_awqos = Output(UInt(4.W))
-    val memory_wvalid = Output(Bool())
-    val memory_wdata = Output(UInt(256.W))
-    val memory_wstrb = Output(UInt(32.W))
-    val memory_wlast = Output(Bool())
-    val memory_bready = Output(Bool())
-    val memory_arvalid = Output(Bool())
-    val memory_arid = Output(UInt(6.W))
-    val memory_araddr = Output(UInt(48.W))
-    val memory_arlen = Output(UInt(8.W))
-    val memory_arsize = Output(UInt(3.W))
-    val memory_arburst = Output(UInt(2.W))
-    val memory_arlock = Output(Bool())
-    val memory_arcache = Output(UInt(4.W))
-    val memory_arprot = Output(UInt(3.W))
-    val memory_arqos = Output(UInt(4.W))
-    val memory_rready = Output(Bool())
+    val dcache_a_ready = Input(Bool())
+    val dcache_a_valid = Output(Bool())
+    val dcache_a_bits_opcode = Output(UInt(4.W))
+    val dcache_a_bits_param = Output(UInt(3.W))
+    val dcache_a_bits_size = Output(UInt(3.W))
+    val dcache_a_bits_source = Output(UInt(6.W))
+    val dcache_a_bits_address = Output(UInt(32.W))
+    val dcache_a_bits_echo_isKeyword = Output(Bool())
+    val dcache_a_bits_mask = Output(UInt(32.W))
+    val dcache_a_bits_data = Output(UInt(256.W))
+    val dcache_a_bits_corrupt = Output(Bool())
 
-    val mmio_awready = Input(Bool())
-    val mmio_wready = Input(Bool())
-    val mmio_bvalid = Input(Bool())
-    val mmio_bid = Input(UInt(5.W))
-    val mmio_bresp = Input(UInt(2.W))
-    val mmio_arready = Input(Bool())
-    val mmio_rvalid = Input(Bool())
-    val mmio_rid = Input(UInt(5.W))
-    val mmio_rdata = Input(UInt(64.W))
-    val mmio_rresp = Input(UInt(2.W))
-    val mmio_rlast = Input(Bool())
+    val dcache_b_ready = Output(Bool())
+    val dcache_b_valid = Input(Bool())
+    val dcache_b_bits_opcode = Input(UInt(3.W))
+    val dcache_b_bits_param = Input(UInt(2.W))
+    val dcache_b_bits_size = Input(UInt(3.W))
+    val dcache_b_bits_source = Input(UInt(6.W))
+    val dcache_b_bits_address = Input(UInt(32.W))
+    val dcache_b_bits_mask = Input(UInt(32.W))
+    val dcache_b_bits_data = Input(UInt(256.W))
+    val dcache_b_bits_corrupt = Input(Bool())
 
-    val mmio_awvalid = Output(Bool())
-    val mmio_awid = Output(UInt(5.W))
-    val mmio_awaddr = Output(UInt(31.W))
-    val mmio_awlen = Output(UInt(8.W))
-    val mmio_awsize = Output(UInt(3.W))
-    val mmio_awburst = Output(UInt(2.W))
-    val mmio_awlock = Output(Bool())
-    val mmio_awcache = Output(UInt(4.W))
-    val mmio_awprot = Output(UInt(3.W))
-    val mmio_awqos = Output(UInt(4.W))
-    val mmio_wvalid = Output(Bool())
-    val mmio_wdata = Output(UInt(64.W))
-    val mmio_wstrb = Output(UInt(8.W))
-    val mmio_wlast = Output(Bool())
-    val mmio_bready = Output(Bool())
-    val mmio_arvalid = Output(Bool())
-    val mmio_arid = Output(UInt(5.W))
-    val mmio_araddr = Output(UInt(31.W))
-    val mmio_arlen = Output(UInt(8.W))
-    val mmio_arsize = Output(UInt(3.W))
-    val mmio_arburst = Output(UInt(2.W))
-    val mmio_arlock = Output(Bool())
-    val mmio_arcache = Output(UInt(4.W))
-    val mmio_arprot = Output(UInt(3.W))
-    val mmio_arqos = Output(UInt(4.W))
-    val mmio_rready = Output(Bool())
+    val dcache_c_ready = Input(Bool())
+    val dcache_c_valid = Output(Bool())
+    val dcache_c_bits_opcode = Output(UInt(3.W))
+    val dcache_c_bits_param = Output(UInt(3.W))
+    val dcache_c_bits_size = Output(UInt(3.W))
+    val dcache_c_bits_source = Output(UInt(6.W))
+    val dcache_c_bits_address = Output(UInt(32.W))
+    val dcache_c_bits_echo_isKeyword = Output(Bool())
+    val dcache_c_bits_data = Output(UInt(256.W))
+    val dcache_c_bits_corrupt = Output(Bool())
 
+    val dcache_d_ready = Output(Bool())
+    val dcache_d_valid = Input(Bool())
+    val dcache_d_bits_opcode = Input(UInt(4.W))
+    val dcache_d_bits_param = Input(UInt(2.W))
+    val dcache_d_bits_size = Input(UInt(3.W))
+    val dcache_d_bits_source = Input(UInt(6.W))
+    val dcache_d_bits_sink = Input(UInt(2.W))
+    val dcache_d_bits_denied = Input(Bool())
+    val dcache_d_bits_echo_isKeyword = Input(Bool())
+    val dcache_d_bits_data = Input(UInt(256.W))
+    val dcache_d_bits_corrupt = Input(Bool())
 
+    val dcache_e_ready = Input(Bool())
+    val dcache_e_valid = Output(Bool())
+    val dcache_e_bits_sink = Output(UInt(2.W))
 
-    // val io_msiInfo = Input(ValidIO(UInt(13.W)))
-    // val io_msiInfo_valid = Input(Bool())
-    // val io_msiInfo_bits = Input(UInt(13.W))
-    
-    // val io_debugTopDown_l3MissMatch = Input(Bool())
-    // val io_l3Miss = Input(Bool())
-    
-    
-    // val io_cpu_wfi = Output(Bool())
-    // val io_cpu_crtical_error = Output(Bool())
-    // val io_hartIsInReset = Output(Bool())
+    val other_a_ready = Input(Bool())
+    val other_a_valid = Output(Bool())
+    val other_a_bits_opcode = Output(UInt(4.W))
+    val other_a_bits_param = Output(UInt(3.W))
+    val other_a_bits_size = Output(UInt(3.W))
+    val other_a_bits_source = Output(UInt(6.W))
+    val other_a_bits_address = Output(UInt(32.W))
+    val other_a_bits_mask = Output(UInt(32.W))
+    val other_a_bits_data = Output(UInt(256.W))
+    val other_a_bits_corrupt = Output(Bool())
+
+    val other_d_ready = Output(Bool())
+    val other_d_valid = Input(Bool())
+    val other_d_bits_opcode = Input(UInt(4.W))
+    val other_d_bits_param = Input(UInt(2.W))
+    val other_d_bits_size = Input(UInt(3.W))
+    val other_d_bits_source = Input(UInt(6.W))
+    val other_d_bits_sink = Input(Bool())
+    val other_d_bits_denied = Input(Bool())
+    val other_d_bits_data = Input(UInt(256.W))
+    val other_d_bits_corrupt = Input(Bool())
   })
-  
+
   private val fileList = Source.fromResource("vsrc/filelist.f")
   private val rtlFiles =
     try {
@@ -175,194 +134,181 @@ class XiangShan extends BlackBox with HasBlackBoxResource {
   rtlFiles.foreach { file => addResource(s"/vsrc/$file") }
 }
 
-class XiangShanAXI4()(implicit p: Parameters)
+class XiangShanTileLink()(implicit p: Parameters)
     extends ClockSinkDomain(ClockSinkParameters())(p) {
 
- 
-  // MMIO and memory
-  val mmioNode = AXI4MasterNode(Seq(
-    AXI4MasterPortParameters(
-      masters = Seq(
-        AXI4MasterParameters(
-          name = "xiangshan-mmio",
-          id = IdRange(0, 32),
-          aligned = true,
-          maxFlight = Some(32)
-        )
-      )
-    )
-  ))
+  // MinimalConfig: 16 miss entries + 18 release entries + 2 reserved IDs.
+  val dcacheNode = TLClientNode(Seq(TLMasterPortParameters.v1(
+    clients = Seq(TLMasterParameters.v1(
+      name = "xiangshan-dcache",
+      sourceId = IdRange(0, 36),
+      visibility = Seq(AddressSet(0x80000000L, 0x0fffffffL)),
+      supportsProbe = TransferSizes(64, 64)
+    ))
+  )))
 
-  val memoryNode = AXI4MasterNode(Seq(
-    AXI4MasterPortParameters(
-      masters = Seq(
-        AXI4MasterParameters(
-          name = "xiangshan-memory",
-          id = IdRange(0, 64),
-          aligned = true,
-          maxFlight = Some(64)
-        )
+  // Reserve the full six-bit source space of the internal ICache/PTW/uncache xbar.
+  val otherNode = TLClientNode(Seq(TLMasterPortParameters.v1(
+    clients = Seq(TLMasterParameters.v1(
+      name = "xiangshan-other",
+      sourceId = IdRange(0, 64),
+      visibility = Seq(
+        AddressSet(0x80000000L, 0x0fffffffL),
+        AddressSet(0x3000L, 0xfffL)
       )
-    )
-  ))
+    ))
+  )))
 
   override lazy val module = new XiangShanBlackBoxImpl
 
   class XiangShanBlackBoxImpl extends Impl {
-    val xiangshan = Module(new XiangShan())
-    
-    xiangshan.io.clock := clock
-    xiangshan.io.reset := reset.asAsyncReset
+    val xiangshan = Module(new XiangShan)
+    val (dcache, dcacheEdge) = dcacheNode.out.head
+    val (other, _) = otherNode.out.head
 
-    xiangshan.io.io_hartId := 0.U
-    xiangshan.io.io_hartResetReq := false.B
-    xiangshan.io.io_reset_vector := 0x80000000L.U(48.W)
-    
-    val (memoryAXI, _) = memoryNode.out.head
-    val (mmioAXI, _) = mmioNode.out.head
-
-    xiangshan.io.memory_awready := memoryAXI.aw.ready
-    xiangshan.io.memory_wready := memoryAXI.w.ready
-    xiangshan.io.memory_bvalid := memoryAXI.b.valid
-    xiangshan.io.memory_bid := memoryAXI.b.bits.id
-    xiangshan.io.memory_bresp := memoryAXI.b.bits.resp
-    xiangshan.io.memory_arready := memoryAXI.ar.ready
-    xiangshan.io.memory_rvalid := memoryAXI.r.valid
-    xiangshan.io.memory_rid := memoryAXI.r.bits.id
-    xiangshan.io.memory_rdata := memoryAXI.r.bits.data
-    xiangshan.io.memory_rresp := memoryAXI.r.bits.resp
-    xiangshan.io.memory_rlast := memoryAXI.r.bits.last
-    
-    memoryAXI.aw.valid := xiangshan.io.memory_awvalid
-    memoryAXI.aw.bits.id := xiangshan.io.memory_awid
-    memoryAXI.aw.bits.addr := xiangshan.io.memory_awaddr
-    memoryAXI.aw.bits.len := xiangshan.io.memory_awlen
-    memoryAXI.aw.bits.size := xiangshan.io.memory_awsize
-    memoryAXI.aw.bits.burst := xiangshan.io.memory_awburst
-    memoryAXI.aw.bits.lock := xiangshan.io.memory_awlock
-    memoryAXI.aw.bits.cache := xiangshan.io.memory_awcache
-    memoryAXI.aw.bits.prot := xiangshan.io.memory_awprot
-    memoryAXI.aw.bits.qos := xiangshan.io.memory_awqos
-    memoryAXI.w.valid := xiangshan.io.memory_wvalid
-    memoryAXI.w.bits.data := xiangshan.io.memory_wdata
-    memoryAXI.w.bits.strb := xiangshan.io.memory_wstrb
-    memoryAXI.w.bits.last := xiangshan.io.memory_wlast
-    memoryAXI.b.ready := xiangshan.io.memory_bready
-    memoryAXI.ar.valid := xiangshan.io.memory_arvalid
-    memoryAXI.ar.bits.id := xiangshan.io.memory_arid
-    memoryAXI.ar.bits.addr := xiangshan.io.memory_araddr
-    memoryAXI.ar.bits.len := xiangshan.io.memory_arlen
-    memoryAXI.ar.bits.size := xiangshan.io.memory_arsize
-    memoryAXI.ar.bits.burst := xiangshan.io.memory_arburst
-    memoryAXI.ar.bits.lock := xiangshan.io.memory_arlock
-    memoryAXI.ar.bits.cache := xiangshan.io.memory_arcache
-    memoryAXI.ar.bits.prot := xiangshan.io.memory_arprot
-    memoryAXI.ar.bits.qos := xiangshan.io.memory_arqos
-    memoryAXI.r.ready := xiangshan.io.memory_rready
-
-    xiangshan.io.mmio_awready := mmioAXI.aw.ready
-    xiangshan.io.mmio_wready := mmioAXI.w.ready
-    xiangshan.io.mmio_bvalid := mmioAXI.b.valid
-    xiangshan.io.mmio_bid := mmioAXI.b.bits.id
-    xiangshan.io.mmio_bresp := mmioAXI.b.bits.resp
-    xiangshan.io.mmio_arready := mmioAXI.ar.ready
-    xiangshan.io.mmio_rvalid := mmioAXI.r.valid
-    xiangshan.io.mmio_rid := mmioAXI.r.bits.id
-    xiangshan.io.mmio_rdata := mmioAXI.r.bits.data
-    xiangshan.io.mmio_rresp := mmioAXI.r.bits.resp
-    xiangshan.io.mmio_rlast := mmioAXI.r.bits.last
-    
-    mmioAXI.aw.valid := xiangshan.io.mmio_awvalid
-    mmioAXI.aw.bits.id := xiangshan.io.mmio_awid
-    mmioAXI.aw.bits.addr := xiangshan.io.mmio_awaddr
-    mmioAXI.aw.bits.len := xiangshan.io.mmio_awlen
-    mmioAXI.aw.bits.size := xiangshan.io.mmio_awsize
-    mmioAXI.aw.bits.burst := xiangshan.io.mmio_awburst
-    mmioAXI.aw.bits.lock := xiangshan.io.mmio_awlock
-    mmioAXI.aw.bits.cache := xiangshan.io.mmio_awcache
-    mmioAXI.aw.bits.prot := xiangshan.io.mmio_awprot
-    mmioAXI.aw.bits.qos := xiangshan.io.mmio_awqos
-    mmioAXI.w.valid := xiangshan.io.mmio_wvalid
-    mmioAXI.w.bits.data := xiangshan.io.mmio_wdata
-    mmioAXI.w.bits.strb := xiangshan.io.mmio_wstrb
-    mmioAXI.w.bits.last := xiangshan.io.mmio_wlast
-    mmioAXI.b.ready := xiangshan.io.mmio_bready
-    mmioAXI.ar.valid := xiangshan.io.mmio_arvalid
-    mmioAXI.ar.bits.id := xiangshan.io.mmio_arid
-    mmioAXI.ar.bits.addr := xiangshan.io.mmio_araddr
-    mmioAXI.ar.bits.len := xiangshan.io.mmio_arlen
-    mmioAXI.ar.bits.size := xiangshan.io.mmio_arsize
-    mmioAXI.ar.bits.burst := xiangshan.io.mmio_arburst
-    mmioAXI.ar.bits.lock := xiangshan.io.mmio_arlock
-    mmioAXI.ar.bits.cache := xiangshan.io.mmio_arcache
-    mmioAXI.ar.bits.prot := xiangshan.io.mmio_arprot
-    mmioAXI.ar.bits.qos := xiangshan.io.mmio_arqos
-    mmioAXI.r.ready := xiangshan.io.mmio_rready
-    // xiangshan.io.io_msiInfo_valid := false.B
-    // xiangshan.io.io_msiInfo_bits := 0.U
-    
-    // xiangshan.io.io_debugTopDown_l3MissMatch := false.B
-    // xiangshan.io.io_l3Miss := false.B
-
-    
-    // xiangshan.io.io_cpu_wfi = Output(Bool())
-    // xiangshan.io.io_cpu_crtical_error = Output(Bool())
-    
-    // xiangshan.io.io_hartIsInReset = Output(Bool())
-    withClockAndReset(clock, reset) {
-      val debugCycle = RegInit(0.U(64.W))
-      debugCycle := debugCycle + 1.U
-
-      when(memoryAXI.ar.fire) {
-        printf(
-          p"[XS-MEM][cycle=${debugCycle}] AR " +
-            p"id=${memoryAXI.ar.bits.id} " +
-            p"addr=0x${Hexadecimal(memoryAXI.ar.bits.addr)} " +
-            p"len=${memoryAXI.ar.bits.len} " +
-            p"size=${memoryAXI.ar.bits.size} " +
-            p"burst=${memoryAXI.ar.bits.burst}\n"
-        )
-      }
-
-      when(memoryAXI.r.fire) {
-        printf(
-          p"[XS-MEM][cycle=${debugCycle}] R " +
-            p"id=${memoryAXI.r.bits.id} " +
-            p"data=0x${Hexadecimal(memoryAXI.r.bits.data)} " +
-            p"resp=${memoryAXI.r.bits.resp} " +
-            p"last=${memoryAXI.r.bits.last}\n"
-        )
-      }
-
-      when(memoryAXI.aw.fire) {
-        printf(
-          p"[XS-MEM][cycle=${debugCycle}] AW " +
-            p"id=${memoryAXI.aw.bits.id} " +
-            p"addr=0x${Hexadecimal(memoryAXI.aw.bits.addr)} " +
-            p"len=${memoryAXI.aw.bits.len} " +
-            p"size=${memoryAXI.aw.bits.size} " +
-            p"burst=${memoryAXI.aw.bits.burst}\n"
-        )
-      }
-
-
-      when(memoryAXI.w.fire) {
-        printf(
-          p"[XS-MEM][cycle=${debugCycle}] W " +
-            p"data=0x${Hexadecimal(memoryAXI.w.bits.data)} " +
-            p"strb=0x${Hexadecimal(memoryAXI.w.bits.strb)} " +
-            p"last=${memoryAXI.w.bits.last}\n"
-        )
-      }
-
-      when(memoryAXI.b.fire) {
-        printf(
-          p"[XS-MEM][cycle=${debugCycle}] B " +
-            p"id=${memoryAXI.b.bits.id} " +
-            p"resp=${memoryAXI.b.bits.resp}\n"
-        )
-      }
+    // Reject incompatible downstream configurations instead of truncating IDs.
+    require(dcache.params.hasBCE, "XiangShan DCache requires coherent TileLink")
+    require(!other.params.hasBCE, "XiangShan other port only implements A/D")
+    require(dcache.params.sinkBits == 2, "XiangShan RTL expects two-bit Grant sink IDs")
+    require(dcacheEdge.manager.endSinkId == 4, "XiangShan RTL expects four sink IDs")
+    Seq(dcache, other).foreach { bus =>
+      require(bus.params.dataBits == 256)
+      require(bus.params.addressBits <= 32)
+      require(bus.params.sourceBits == 6)
+      require(bus.params.requestFields.isEmpty)
     }
 
+    xiangshan.io.clock := clock
+    xiangshan.io.reset := reset.asAsyncReset
+    xiangshan.io.io_hartId := 0.U
+    xiangshan.io.io_reset_vector := 0x80000000L.U(48.W)
+
+    xiangshan.io.dcache_a_ready := dcache.a.ready
+    dcache.a.valid := xiangshan.io.dcache_a_valid
+    // HasCMO must be false in the generated RTL. Standard opcodes fit in 3 bits.
+    dcache.a.bits.opcode := xiangshan.io.dcache_a_bits_opcode(2, 0)
+    dcache.a.bits.param := xiangshan.io.dcache_a_bits_param
+    dcache.a.bits.size := xiangshan.io.dcache_a_bits_size
+    dcache.a.bits.source := xiangshan.io.dcache_a_bits_source
+    dcache.a.bits.address := xiangshan.io.dcache_a_bits_address
+    dcache.a.bits.mask := xiangshan.io.dcache_a_bits_mask
+    dcache.a.bits.data := xiangshan.io.dcache_a_bits_data
+    dcache.a.bits.corrupt := xiangshan.io.dcache_a_bits_corrupt
+
+    dcache.b.ready := xiangshan.io.dcache_b_ready
+    xiangshan.io.dcache_b_valid := dcache.b.valid
+    xiangshan.io.dcache_b_bits_opcode := dcache.b.bits.opcode
+    xiangshan.io.dcache_b_bits_param := dcache.b.bits.param
+    xiangshan.io.dcache_b_bits_size := dcache.b.bits.size
+    xiangshan.io.dcache_b_bits_source := dcache.b.bits.source
+    xiangshan.io.dcache_b_bits_address := dcache.b.bits.address
+    xiangshan.io.dcache_b_bits_mask := dcache.b.bits.mask
+    // Standard Probe data is unspecified. XS interprets bits [2:1] as alias and
+    // bit 0 as a force-data hint. No alias is configured; dirty lines still reply
+    // with ProbeAckData without the force-data hint.
+    xiangshan.io.dcache_b_bits_data := 0.U
+    xiangshan.io.dcache_b_bits_corrupt := dcache.b.bits.corrupt
+
+    xiangshan.io.dcache_c_ready := dcache.c.ready
+    dcache.c.valid := xiangshan.io.dcache_c_valid
+    dcache.c.bits.opcode := xiangshan.io.dcache_c_bits_opcode
+    dcache.c.bits.param := xiangshan.io.dcache_c_bits_param
+    dcache.c.bits.size := xiangshan.io.dcache_c_bits_size
+    dcache.c.bits.source := xiangshan.io.dcache_c_bits_source
+    dcache.c.bits.address := xiangshan.io.dcache_c_bits_address
+    dcache.c.bits.data := xiangshan.io.dcache_c_bits_data
+    dcache.c.bits.corrupt := xiangshan.io.dcache_c_bits_corrupt
+
+    dcache.d.ready := xiangshan.io.dcache_d_ready
+    xiangshan.io.dcache_d_valid := dcache.d.valid
+    xiangshan.io.dcache_d_bits_opcode := Cat(0.U(1.W), dcache.d.bits.opcode)
+    xiangshan.io.dcache_d_bits_param := dcache.d.bits.param
+    xiangshan.io.dcache_d_bits_size := dcache.d.bits.size
+    xiangshan.io.dcache_d_bits_source := dcache.d.bits.source
+    xiangshan.io.dcache_d_bits_sink := dcache.d.bits.sink
+    xiangshan.io.dcache_d_bits_denied := dcache.d.bits.denied
+    xiangshan.io.dcache_d_bits_echo_isKeyword := false.B
+    xiangshan.io.dcache_d_bits_data := dcache.d.bits.data
+    xiangshan.io.dcache_d_bits_corrupt := dcache.d.bits.corrupt
+
+    xiangshan.io.dcache_e_ready := dcache.e.ready
+    dcache.e.valid := xiangshan.io.dcache_e_valid
+    dcache.e.bits.sink := xiangshan.io.dcache_e_bits_sink
+
+    xiangshan.io.other_a_ready := other.a.ready
+    other.a.valid := xiangshan.io.other_a_valid
+    other.a.bits.opcode := xiangshan.io.other_a_bits_opcode(2, 0)
+    other.a.bits.param := xiangshan.io.other_a_bits_param
+    other.a.bits.size := xiangshan.io.other_a_bits_size
+    other.a.bits.source := xiangshan.io.other_a_bits_source
+    other.a.bits.address := xiangshan.io.other_a_bits_address
+    other.a.bits.mask := xiangshan.io.other_a_bits_mask
+    other.a.bits.data := xiangshan.io.other_a_bits_data
+    other.a.bits.corrupt := xiangshan.io.other_a_bits_corrupt
+
+    other.d.ready := xiangshan.io.other_d_ready
+    xiangshan.io.other_d_valid := other.d.valid
+    xiangshan.io.other_d_bits_opcode := Cat(0.U(1.W), other.d.bits.opcode)
+    xiangshan.io.other_d_bits_param := other.d.bits.param
+    xiangshan.io.other_d_bits_size := other.d.bits.size
+    xiangshan.io.other_d_bits_source := other.d.bits.source
+    // AccessAck/AccessAckData do not allocate sink IDs or require E-channel ACKs.
+    xiangshan.io.other_d_bits_sink := false.B
+    xiangshan.io.other_d_bits_denied := other.d.bits.denied
+    xiangshan.io.other_d_bits_data := other.d.bits.data
+    xiangshan.io.other_d_bits_corrupt := other.d.bits.corrupt
+
+    withClockAndReset(clock, reset) {
+      // These are interface contract checks, not substitutes for CMO/alias support.
+      when(dcache.a.valid) {
+        assert(!xiangshan.io.dcache_a_bits_opcode(3), "Unsupported XiangShan CMO opcode")
+        assert(!xiangshan.io.dcache_a_bits_echo_isKeyword, "Critical-word-first is not supported")
+      }
+      when(dcache.b.valid) {
+        assert(dcache.b.bits.opcode === TLMessages.Probe)
+        assert(dcache.b.bits.size === 6.U)
+      }
+      when(other.a.valid) {
+        assert(xiangshan.io.other_a_bits_opcode === TLMessages.Get ||
+          xiangshan.io.other_a_bits_opcode === TLMessages.PutFullData ||
+          xiangshan.io.other_a_bits_opcode === TLMessages.PutPartialData)
+      }
+      Seq(dcache, other).foreach { bus =>
+        when(bus.d.valid) {
+          assert(bus.d.bits.size <= 6.U, "Response exceeds the blackbox's 64-byte transfer limit")
+        }
+      }
+      when(other.d.valid) {
+        assert(other.d.bits.opcode === TLMessages.AccessAck ||
+          other.d.bits.opcode === TLMessages.AccessAckData)
+      }
+
+      val debugCycle = RegInit(0.U(64.W))
+      debugCycle := debugCycle + 1.U
+      Seq("DCACHE" -> dcache, "OTHER" -> other).foreach { case (name, bus) =>
+        when(bus.a.fire) {
+          printf(s"[XS-$name][cycle=%d] A opcode=%d source=%d addr=0x%x size=%d data=0x%x\n",
+            debugCycle, bus.a.bits.opcode, bus.a.bits.source, bus.a.bits.address,
+            bus.a.bits.size, bus.a.bits.data)
+        }
+        when(bus.d.fire) {
+          printf(s"[XS-$name][cycle=%d] D opcode=%d source=%d sink=%d denied=%d data=0x%x\n",
+            debugCycle, bus.d.bits.opcode, bus.d.bits.source, bus.d.bits.sink,
+            bus.d.bits.denied, bus.d.bits.data)
+        }
+      }
+      when(dcache.b.fire) {
+        printf("[XS-DCACHE][cycle=%d] B addr=0x%x param=%d\n",
+          debugCycle, dcache.b.bits.address, dcache.b.bits.param)
+      }
+      when(dcache.c.fire) {
+        printf("[XS-DCACHE][cycle=%d] C opcode=%d source=%d addr=0x%x param=%d data=0x%x\n",
+          debugCycle, dcache.c.bits.opcode, dcache.c.bits.source,
+          dcache.c.bits.address, dcache.c.bits.param, dcache.c.bits.data)
+      }
+      when(dcache.e.fire) {
+        printf("[XS-DCACHE][cycle=%d] E sink=%d\n", debugCycle, dcache.e.bits.sink)
+      }
+    }
   }
 }
