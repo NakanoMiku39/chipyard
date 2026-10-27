@@ -27,7 +27,7 @@ sim_debug = $(sim_dir)/$(sim_prefix)-$(MODEL_PACKAGE)-$(CONFIG)-debug
 
 include $(base_dir)/sims/common-sim-flags.mk
 
-# XiangShan boots directly from DRAM; NoCoresConfig provides no CLINT to wake it.
+# Direct DRAM boot does not consume TSI's MSIP wakeup; keep it deasserted.
 ifeq ($(CONFIG),XiangShanConfig)
 override SIM_FLAGS += +no_hart0_msip
 endif

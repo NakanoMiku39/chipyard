@@ -4,6 +4,11 @@ import chisel3._
 import chisel3.util._
 import freechips.rocketchip.prci._
 import freechips.rocketchip.subsystem.{BaseSubsystem, SBUS}
+import freechips.rocketchip.devices.tilelink.{
+  CanHavePeripheryCLINT, CLINTAttachKey, CLINTAttachParams,
+  CLINTKey, CLINTParams
+}
+import freechips.rocketchip.interrupts.{IntSinkNode, IntSinkPortSimple}
 import org.chipsalliance.cde.config.{Parameters, Field, Config}
 import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.tilelink._
@@ -15,14 +20,35 @@ case object XiangShanKey extends Field[Boolean](false)
 
 class WithXiangShan extends Config((site, here, up) => {
   case XiangShanKey => true
+  case CLINTKey => Some(CLINTParams())
+  case CLINTAttachKey => CLINTAttachParams(slaveWhere = SBUS)
 })
 
-trait CanHaveXiangShan { this: BaseSubsystem =>
+trait CanHaveXiangShan {
+  this: BaseSubsystem with CanHavePeripheryCLINT =>
   private val sbus = locateTLBusWrapper(SBUS)
 
   val xiangshan = Option.when(p(XiangShanKey)) {
+    require(clintOpt.nonEmpty, "XiangShan requires a CLINT")
+    require(p(CLINTKey).get.baseAddress == 0x02000000L,
+      "XiangShan RTL expects CLINT at 0x02000000")
+    require(p(CLINTAttachKey).slaveWhere == SBUS,
+      "CLINT and XiangShan must share the sbus clock domain")
+    val clint = clintOpt.get
+    val clintDomain = clintDomainOpt.get
+    val clintTimeSource = clintDomain {
+      val source = BundleBridgeSource(() => UInt(64.W))
+      InModuleBody {
+        require(clint.intnode.out.size == 1,
+          "XiangShan CLINT integration supports only hart 0")
+        source.bundle := clint.module.io.time
+      }
+      source
+    }
     val domain = LazyModule(new XiangShanTileLink)
     domain.clockNode := sbus.fixedClockNode
+    domain.clintIntNode := clint.intnode
+    domain.clintTimeNode := clintTimeSource
 
     sbus.coupleFrom("xiangshan-dcache") { bus =>
       bus := TLBuffer() := TLWidthWidget(32) := domain.dcacheNode
@@ -44,6 +70,10 @@ class XiangShan extends BlackBox with HasBlackBoxResource {
     val reset = Input(AsyncReset())
     val io_hartId = Input(UInt(6.W))
     val io_reset_vector = Input(UInt(48.W))
+    val io_msip = Input(Bool())
+    val io_mtip = Input(Bool())
+    val io_clintTime_valid = Input(Bool())
+    val io_clintTime_bits = Input(UInt(64.W))
 
     val dcache_a_ready = Input(Bool())
     val dcache_a_valid = Output(Bool())
@@ -137,6 +167,9 @@ class XiangShan extends BlackBox with HasBlackBoxResource {
 class XiangShanTileLink()(implicit p: Parameters)
     extends ClockSinkDomain(ClockSinkParameters())(p) {
 
+  val clintIntNode = IntSinkNode(IntSinkPortSimple())
+  val clintTimeNode = BundleBridgeSink[UInt]()
+
   // MinimalConfig: 16 miss entries + 18 release entries + 2 reserved IDs.
   val dcacheNode = TLClientNode(Seq(TLMasterPortParameters.v1(
     clients = Seq(TLMasterParameters.v1(
@@ -154,6 +187,7 @@ class XiangShanTileLink()(implicit p: Parameters)
       sourceId = IdRange(0, 64),
       visibility = Seq(
         AddressSet(0x80000000L, 0x0fffffffL),
+        AddressSet(0x02000000L, 0xffffL),
         AddressSet(0x3000L, 0xfffL)
       )
     ))
@@ -182,6 +216,13 @@ class XiangShanTileLink()(implicit p: Parameters)
     xiangshan.io.reset := reset.asAsyncReset
     xiangshan.io.io_hartId := 0.U
     xiangshan.io.io_reset_vector := 0x80000000L.U(48.W)
+
+    val clintInterrupts = clintIntNode.in.head._1
+    require(clintInterrupts.size == 2)
+    xiangshan.io.io_msip := clintInterrupts(0)
+    xiangshan.io.io_mtip := clintInterrupts(1)
+    xiangshan.io.io_clintTime_valid := true.B
+    xiangshan.io.io_clintTime_bits := clintTimeNode.bundle
 
     xiangshan.io.dcache_a_ready := dcache.a.ready
     dcache.a.valid := xiangshan.io.dcache_a_valid
