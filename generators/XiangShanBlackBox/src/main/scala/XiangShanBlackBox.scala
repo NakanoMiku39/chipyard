@@ -3,12 +3,16 @@ package xiangshanblackbox
 import chisel3._
 import chisel3.util._
 import freechips.rocketchip.prci._
-import freechips.rocketchip.subsystem.{BaseSubsystem, SBUS}
+import freechips.rocketchip.subsystem.{BaseSubsystem, SBUS, SystemBusKey}
 import freechips.rocketchip.devices.tilelink.{
   CanHavePeripheryCLINT, CLINTAttachKey, CLINTAttachParams,
-  CLINTKey, CLINTParams
+  CLINTKey, CLINTParams, CanHavePeripheryPLIC, PLICAttachKey,
+  PLICAttachParams, PLICKey, PLICParams
 }
 import freechips.rocketchip.interrupts.{IntSinkNode, IntSinkPortSimple}
+import freechips.rocketchip.resources.{
+  Resource, ResourceAddress, ResourceBinding, ResourceInt
+}
 import org.chipsalliance.cde.config.{Parameters, Field, Config}
 import freechips.rocketchip.diplomacy._
 import freechips.rocketchip.tilelink._
@@ -22,10 +26,12 @@ class WithXiangShan extends Config((site, here, up) => {
   case XiangShanKey => true
   case CLINTKey => Some(CLINTParams())
   case CLINTAttachKey => CLINTAttachParams(slaveWhere = SBUS)
+  case PLICKey => Some(PLICParams(maxHarts = 2))
+  case PLICAttachKey => PLICAttachParams(slaveWhere = SBUS)
 })
 
 trait CanHaveXiangShan {
-  this: BaseSubsystem with CanHavePeripheryCLINT =>
+  this: BaseSubsystem with CanHavePeripheryCLINT with CanHavePeripheryPLIC =>
   private val sbus = locateTLBusWrapper(SBUS)
 
   val xiangshan = Option.when(p(XiangShanKey)) {
@@ -34,7 +40,13 @@ trait CanHaveXiangShan {
       "XiangShan RTL expects CLINT at 0x02000000")
     require(p(CLINTAttachKey).slaveWhere == SBUS,
       "CLINT and XiangShan must share the sbus clock domain")
+    require(plicOpt.nonEmpty, "XiangShan requires a PLIC")
+    require(p(PLICKey).get.address == AddressSet(0x0c000000L, 0x3fffffL),
+      "XiangShan RTL expects a 4 MiB PLIC window at 0x0c000000")
+    require(p(PLICAttachKey).slaveWhere == SBUS,
+      "PLIC and XiangShan must share the sbus clock domain")
     val clint = clintOpt.get
+    val plic = plicOpt.get
     val clintDomain = clintDomainOpt.get
     val clintTimeSource = clintDomain {
       val source = BundleBridgeSource(() => UInt(64.W))
@@ -49,6 +61,12 @@ trait CanHaveXiangShan {
     domain.clockNode := sbus.fixedClockNode
     domain.clintIntNode := clint.intnode
     domain.clintTimeNode := clintTimeSource
+    // Context order is part of the PLIC register map and the device tree.
+    domain.plicIntNode := plic.intnode // context 0: machine external interrupt
+    domain.plicIntNode := plic.intnode // context 1: supervisor external interrupt
+    InModuleBody {
+      require(plic.nHarts == 2, "XiangShan PLIC requires M/S contexts for hart 0")
+    }
 
     sbus.coupleFrom("xiangshan-dcache") { bus =>
       bus := TLBuffer() := TLWidthWidget(32) := domain.dcacheNode
@@ -72,6 +90,8 @@ class XiangShan extends BlackBox with HasBlackBoxResource {
     val io_reset_vector = Input(UInt(48.W))
     val io_msip = Input(Bool())
     val io_mtip = Input(Bool())
+    val io_meip = Input(Bool())
+    val io_seip = Input(Bool())
     val io_clintTime_valid = Input(Bool())
     val io_clintTime_bits = Input(UInt(64.W))
 
@@ -169,6 +189,27 @@ class XiangShanTileLink()(implicit p: Parameters)
 
   val clintIntNode = IntSinkNode(IntSinkPortSimple())
   val clintTimeNode = BundleBridgeSink[UInt]()
+  val plicIntNode = IntSinkNode(IntSinkPortSimple(ports = 2))
+
+  val cpuDevice = new XiangShanCpuDevice(p(SystemBusKey).dtsFrequency.get)
+  ResourceBinding {
+    Resource(cpuDevice, "reg").bind(ResourceAddress(0))
+    val clintSources = clintIntNode.edges.in.head.source.sources
+    clintSources.foreach { source =>
+      (source.range.start until source.range.end).foreach { index =>
+        source.resources.foreach { resource =>
+          resource.bind(cpuDevice.intc, ResourceInt(Seq(3, 7)(index)))
+        }
+      }
+    }
+    require(plicIntNode.edges.in.size == 2)
+    plicIntNode.edges.in.zip(Seq(11, 9)).foreach { case (edge, irq) =>
+      require(edge.source.num == 1)
+      edge.source.sources.flatMap(_.resources).foreach { resource =>
+        resource.bind(cpuDevice.intc, ResourceInt(irq))
+      }
+    }
+  }
 
   // MinimalConfig: 16 miss entries + 18 release entries + 2 reserved IDs.
   val dcacheNode = TLClientNode(Seq(TLMasterPortParameters.v1(
@@ -188,6 +229,8 @@ class XiangShanTileLink()(implicit p: Parameters)
       visibility = Seq(
         AddressSet(0x80000000L, 0x0fffffffL),
         AddressSet(0x02000000L, 0xffffL),
+        AddressSet(0x0c000000L, 0x3fffffL),
+        AddressSet(0x10020000L, 0xfffL),
         AddressSet(0x3000L, 0xfffL)
       )
     ))
@@ -223,6 +266,9 @@ class XiangShanTileLink()(implicit p: Parameters)
     xiangshan.io.io_mtip := clintInterrupts(1)
     xiangshan.io.io_clintTime_valid := true.B
     xiangshan.io.io_clintTime_bits := clintTimeNode.bundle
+    require(plicIntNode.in.size == 2)
+    xiangshan.io.io_meip := plicIntNode.in(0)._1(0)
+    xiangshan.io.io_seip := plicIntNode.in(1)._1(0)
 
     xiangshan.io.dcache_a_ready := dcache.a.ready
     dcache.a.valid := xiangshan.io.dcache_a_valid

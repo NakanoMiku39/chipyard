@@ -24,6 +24,7 @@ class WithXiangShanBusErrorDevice extends Config((site, here, up) => {
 })
 class XiangShanConfig extends Config(
   new WithXiangShanBusErrorDevice ++
+  new chipyard.config.WithUART(address = 0x10020000) ++
   new xiangshanblackbox.WithXiangShan ++
-    new chipyard.NoCoresConfig
+  new chipyard.NoCoresConfig
 )

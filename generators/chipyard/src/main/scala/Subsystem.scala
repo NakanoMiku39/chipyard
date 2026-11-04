@@ -86,14 +86,19 @@ class ChipyardSubsystem(implicit p: Parameters) extends BaseSubsystem
 
   // No-tile configs have to be handled specially.
   if (totalTiles.size == 0) {
-    // no PLIC, so sink interrupts to nowhere
-    require(!p(PLICKey).isDefined)
-    val intNexus = IntNexusNode(sourceFn = x => x.head, sinkFn = x => x.head)
-    val intSink = IntSinkNode(IntSinkPortSimple())
-    intSink := intNexus :=* ibus.toPLIC
+    if (p(PLICKey).isDefined) {
+      // The XiangShan blackbox connects PLIC contexts outside totalTiles.
+      require(p(xiangshanblackbox.XiangShanKey),
+        "A PLIC without standard tiles requires the XiangShan blackbox")
+    } else {
+      // No PLIC, so sink interrupts to nowhere.
+      val intNexus = IntNexusNode(sourceFn = x => x.head, sinkFn = x => x.head)
+      val intSink = IntSinkNode(IntSinkPortSimple())
+      intSink := intNexus :=* ibus.toPLIC
 
-    // avoids a bug when there are no interrupt sources
-    ibus { ibus.fromAsync := NullIntSource() }
+      // Avoids a bug when there are no interrupt sources.
+      ibus { ibus.fromAsync := NullIntSource() }
+    }
 
     // Need to have at least 1 driver to the tile notification sinks
     tileHaltXbarNode := IntSourceNode(IntSourcePortSimple())
